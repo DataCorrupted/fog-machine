@@ -1,5 +1,12 @@
 // TODO: consider reactify this?
-import mapboxgl from "mapbox-gl";
+import * as maplibregl from "maplibre-gl";
+import type {
+  GeoJSONSource,
+  LngLat,
+  Map as MaplibreMap,
+  MapMouseEvent,
+  MapOptions,
+} from "maplibre-gl";
 import * as fogMap from "./FogMap";
 import { HistoryManager } from "./HistoryManager";
 import { MapDraw } from "./MapDraw";
@@ -9,6 +16,124 @@ import { Bbox } from "./CommonTypes";
 type MapStyle = "standard" | "satellite" | "hybrid" | "none";
 type MapProjection = "globe" | "mercator";
 type FogConcentration = "low" | "medium" | "high";
+type MapStyleDefinition = NonNullable<MapOptions["style"]>;
+type RasterBaseLayer = {
+  id: string;
+  tiles: string[];
+  tileSize?: number;
+  attribution: string;
+};
+
+function rasterLayerStyle(
+  layers: RasterBaseLayer[],
+  backgroundColor = "#f8fafc"
+): MapStyleDefinition {
+  const sources: Record<string, object> = {};
+  layers.forEach((layer) => {
+    sources[layer.id] = {
+      type: "raster",
+      tiles: layer.tiles,
+      tileSize: layer.tileSize || 256,
+      attribution: layer.attribution,
+    };
+  });
+
+  return {
+    version: 8,
+    sources,
+    layers: [
+      {
+        id: "background",
+        type: "background",
+        paint: {
+          "background-color": backgroundColor,
+        },
+      },
+      ...layers.map((layer) => ({
+        id: layer.id,
+        type: "raster" as const,
+        source: layer.id,
+      })),
+    ],
+  } as MapStyleDefinition;
+}
+
+function blankMapStyle(): MapStyleDefinition {
+  return {
+    version: 8,
+    sources: {},
+    layers: [
+      {
+        id: "background",
+        type: "background",
+        paint: {
+          "background-color": "#f8fafc",
+        },
+      },
+    ],
+  };
+}
+
+function esriStreetStyle(): MapStyleDefinition {
+  return rasterLayerStyle([
+    {
+      id: "esri-street",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+      ],
+      attribution: "Tiles (c) Esri",
+    },
+  ]);
+}
+
+function satelliteLayer(): RasterBaseLayer {
+  const token = process.env.REACT_APP_MAPBOX_TOKEN;
+  if (token) {
+    return {
+      id: "mapbox-satellite",
+      tiles: [
+        `https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}@2x.jpg90?access_token=${token}`,
+      ],
+      tileSize: 512,
+      attribution: "Imagery (c) Mapbox, (c) OpenStreetMap contributors, Maxar",
+    };
+  }
+
+  return {
+    id: "esri-satellite",
+    tiles: [
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    ],
+    attribution: "Tiles (c) Esri",
+  };
+}
+
+function satelliteStyle(): MapStyleDefinition {
+  return rasterLayerStyle([satelliteLayer()], "#020617");
+}
+
+function hybridStyle(): MapStyleDefinition {
+  return rasterLayerStyle(
+    [
+      satelliteLayer(),
+      {
+        id: "esri-boundaries-and-places",
+        tiles: [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        ],
+        attribution: "Reference tiles (c) Esri",
+      },
+      {
+        id: "esri-transportation",
+        tiles: [
+          "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+        ],
+        attribution: "Reference tiles (c) Esri",
+      },
+    ],
+    "#020617"
+  );
+}
 
 export enum ControlMode {
   View,
@@ -19,13 +144,13 @@ export enum ControlMode {
 
 export class MapController {
   private static instance: MapController | null = null;
-  private map: mapboxgl.Map | null;
+  private map: MaplibreMap | null;
   private mapRenderer: MapRenderer | null;
   public fogMap: fogMap.FogMap;
   public historyManager: HistoryManager;
   private controlMode: ControlMode;
-  private eraserArea: [mapboxgl.LngLat, mapboxgl.GeoJSONSource] | null;
-  private scribbleLastPos: mapboxgl.LngLat | null;
+  private eraserArea: [LngLat, GeoJSONSource] | null;
+  private scribbleLastPos: LngLat | null;
   private scribbleStrokeBbox: Bbox | null;
   private mapDraw: MapDraw | null;
   private onChangeCallback: { [key: string]: () => void };
@@ -62,8 +187,8 @@ export class MapController {
     return MapController.instance;
   }
 
-  private setMapboxLanguage(): void {
-    const mapboxLanguage = this.resolvedLanguage == "zh" ? "zh-Hans" : "en";
+  private setMapLanguage(): void {
+    const mapLanguage = this.resolvedLanguage == "zh" ? "zh-Hans" : "en";
     const map = this.map;
     if (!map) {
       return;
@@ -73,20 +198,21 @@ export class MapController {
       if (thisLayer.id.indexOf("-label") > 0) {
         map.setLayoutProperty(thisLayer.id, "text-field", [
           "get",
-          "name_" + mapboxLanguage,
+          "name_" + mapLanguage,
         ]);
       }
     });
   }
 
-  mapboxStyleURL(): string {
-    if (this.mapStyle == "standard" || this.mapStyle == "none") {
-      return "mapbox://styles/mapbox/streets-v11";
+  mapStyleDefinition(): MapStyleDefinition {
+    if (this.mapStyle == "standard") {
+      return esriStreetStyle();
     } else if (this.mapStyle == "satellite") {
-      return "mapbox://styles/mapbox/satellite-v9";
-    } else {
-      return "mapbox://styles/mapbox/satellite-streets-v11";
+      return satelliteStyle();
+    } else if (this.mapStyle == "hybrid") {
+      return hybridStyle();
     }
+    return blankMapStyle();
   }
 
   private setMapVisibility(visibility: "visible" | "none"): void {
@@ -107,7 +233,7 @@ export class MapController {
           this.setMapVisibility("visible");
         }
         this.mapStyle = style;
-        this.map?.setStyle(this.mapboxStyleURL());
+        this.map?.setStyle(this.mapStyleDefinition());
       }
     }
   }
@@ -119,7 +245,7 @@ export class MapController {
   setMapProjection(projection: MapProjection): void {
     if (projection != this.mapProjection) {
       this.mapProjection = projection;
-      this.map?.setProjection(projection);
+      this.map?.setProjection({ type: projection });
       this.mapRenderer?.maybeRenderOnce();
     }
   }
@@ -146,15 +272,15 @@ export class MapController {
     });
   }
 
-  registerMap(map: mapboxgl.Map, resolvedLanguage: string): void {
+  registerMap(map: MaplibreMap, resolvedLanguage: string): void {
     this.map = map;
     this.map.on("mousedown", this.handleMouseClick.bind(this));
     this.map.on("mouseup", this.handleMouseRelease.bind(this));
     this.map.on("mousemove", this.handleMouseMove.bind(this));
     map.on("styledata", () => {
       // Set the default atmosphere style for globe mode
-      map.setFog({});
-      this.setMapboxLanguage();
+      (map as MaplibreMap & { setFog?: (fog: object) => void }).setFog?.({});
+      this.setMapLanguage();
     });
     this.setControlMode(this.controlMode);
     this.onChange();
@@ -190,11 +316,11 @@ export class MapController {
   setResolvedLanguage(resolvedLanguage: string) {
     if (resolvedLanguage != this.resolvedLanguage) {
       this.resolvedLanguage = resolvedLanguage;
-      this.setMapboxLanguage();
+      this.setMapLanguage();
     }
   }
 
-  unregisterMap(_map: mapboxgl.Map): void {
+  unregisterMap(_map: MaplibreMap): void {
     // TODO
   }
 
@@ -246,7 +372,7 @@ export class MapController {
     this.historyManager.redo(this.applyFogMapUpdate.bind(this));
   }
 
-  handleMouseClick(e: mapboxgl.MapMouseEvent): void {
+  handleMouseClick(e: MapMouseEvent): void {
     if (this.controlMode === ControlMode.Eraser) {
       console.log(
         `A click event has occurred on a visible portion of the poi-label layer at ${e.lngLat}`
@@ -288,9 +414,9 @@ export class MapController {
 
         const eraserSource = this.map?.getSource(
           "eraser"
-        ) as mapboxgl.GeoJSONSource | null;
+        ) as GeoJSONSource | null;
         if (eraserSource) {
-          const startPoint = new mapboxgl.LngLat(e.lngLat.lng, e.lngLat.lat);
+          const startPoint = new maplibregl.LngLat(e.lngLat.lng, e.lngLat.lat);
           this.eraserArea = [startPoint, eraserSource];
         }
       }
@@ -306,7 +432,7 @@ export class MapController {
     }
   }
 
-  handleMouseMove(e: mapboxgl.MapMouseEvent): void {
+  handleMouseMove(e: MapMouseEvent): void {
     if (this.controlMode === ControlMode.Eraser && this.eraserArea) {
       const [startPoint, eraserSource] = this.eraserArea;
       const west = Math.min(e.lngLat.lng, startPoint.lng);
@@ -365,7 +491,7 @@ export class MapController {
     }
   }
 
-  handleMouseRelease(e: mapboxgl.MapMouseEvent): void {
+  handleMouseRelease(e: MapMouseEvent): void {
     if (this.controlMode === ControlMode.Eraser && this.eraserArea) {
       const startPoint = this.eraserArea[0];
       const west = Math.min(e.lngLat.lng, startPoint.lng);

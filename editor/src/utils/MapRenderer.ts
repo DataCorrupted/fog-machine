@@ -1,6 +1,7 @@
 import { Bbox } from "./CommonTypes";
 import * as FogMap from "./FogMap";
-import mapboxgl from "mapbox-gl";
+import * as maplibregl from "maplibre-gl";
+import type { CanvasSource, Map as MaplibreMap } from "maplibre-gl";
 import { LRUCache } from "lru-cache";
 
 const DEBUG = false;
@@ -311,7 +312,7 @@ class Internal {
 }
 
 export class MapRenderer {
-  private mapboxMap: mapboxgl.Map;
+  private maplibreMap: MaplibreMap;
   private getCurrentFogMap: () => FogMap.FogMap;
   private getCurrentOpacity: () => number;
   private mainCanvas: HTMLCanvasElement;
@@ -326,12 +327,12 @@ export class MapRenderer {
   >;
 
   constructor(
-    mapboxMap: mapboxgl.Map,
+    maplibreMap: MaplibreMap,
     zoomOffset: number,
     getCurrentFogMap: () => FogMap.FogMap,
     getCurrentOpacity: () => number
   ) {
-    this.mapboxMap = mapboxMap;
+    this.maplibreMap = maplibreMap;
     this.getCurrentFogMap = getCurrentFogMap;
     this.getCurrentOpacity = getCurrentOpacity;
     this.zoomOffset = zoomOffset;
@@ -352,36 +353,43 @@ export class MapRenderer {
     });
 
     this.maybeAddLayer();
-    mapboxMap.showTileBoundaries = DEBUG;
+    maplibreMap.showTileBoundaries = DEBUG;
 
-    mapboxMap.on("move", () => {
+    maplibreMap.on("move", () => {
       this.maybeRenderOnce();
     });
-    mapboxMap.on("moveend", () => {
+    maplibreMap.on("moveend", () => {
       this.maybeRenderOnce();
     });
-    mapboxMap.on("styledata", () => {
-      // mapbox will remove all layers after `setStyle`.
+    maplibreMap.on("styledata", () => {
+      // MapLibre will remove all custom layers after `setStyle`.
       this.maybeAddLayer();
     });
   }
 
   private maybeAddLayer() {
-    if (this.mapboxMap.getLayer(MAPBOX_MAIN_CANVAS_LAYER) == undefined) {
-      this.mapboxMap.addSource("main-canvas-source", {
-        type: "canvas",
-        canvas: this.mainCanvas,
-        // NOTE: We turn off `animate` and trigger redraw manually for performance reason anyway,
-        //  but be aware there is a related bug: https://github.com/mapbox/mapbox-gl-draw/issues/639
-        animate: false,
-        coordinates: [
-          [0, 0],
-          [0, 0],
-          [0, 0],
-          [0, 0],
-        ],
-      });
-      this.mapboxMap.addLayer({
+    if (this.maplibreMap.getLayer(MAPBOX_MAIN_CANVAS_LAYER) != undefined) {
+      return;
+    }
+
+    try {
+      if (this.maplibreMap.getSource("main-canvas-source") == undefined) {
+        this.maplibreMap.addSource("main-canvas-source", {
+          type: "canvas",
+          canvas: this.mainCanvas,
+          // NOTE: We turn off `animate` and trigger redraw manually for performance reason anyway,
+          //  but be aware there is a related bug: https://github.com/mapbox/mapbox-gl-draw/issues/639
+          animate: false,
+          coordinates: [
+            [-180, 85.051129],
+            [180, 85.051129],
+            [180, -85.051129],
+            [-180, -85.051129],
+          ],
+        });
+      }
+
+      this.maplibreMap.addLayer({
         id: MAPBOX_MAIN_CANVAS_LAYER,
         source: "main-canvas-source",
         type: "raster",
@@ -391,15 +399,20 @@ export class MapRenderer {
       });
       this.currentZoom = -1;
       this.maybeRenderOnce();
+    } catch (error) {
+      console.warn(
+        "Deferring Fog of World overlay until map style is ready.",
+        error
+      );
     }
   }
 
   maybeRenderOnce() {
     if (DEBUG) console.time("[maybeRenderOnce]");
 
-    let zoom = this.mapboxMap.getZoom() + this.zoomOffset;
+    let zoom = this.maplibreMap.getZoom() + this.zoomOffset;
     zoom = Math.min(Math.max(Math.floor(zoom), 2), 19);
-    const bounds = this.mapboxMap.getBounds();
+    const bounds = this.maplibreMap.getBounds();
 
     const [left, top] = lngLatToTileXY(bounds.getNorthWest().toArray(), zoom);
     const [right, bottom] = lngLatToTileXY(
@@ -422,14 +435,14 @@ export class MapRenderer {
       this.mainCanvas.width = 512 * (right - left + 1);
       this.mainCanvas.height = 512 * (bottom - top + 1);
       this.renderOnce();
-      const tileBounds = new mapboxgl.LngLatBounds(
+      const tileBounds = new maplibregl.LngLatBounds(
         tileXYToLngLat([left, bottom + 1], zoom),
         tileXYToLngLat([right + 1, top], zoom)
       );
 
-      const mainCanvasSource = this.mapboxMap.getSource(
+      const mainCanvasSource = this.maplibreMap.getSource(
         "main-canvas-source"
-      ) as mapboxgl.CanvasSource | undefined;
+      ) as CanvasSource | undefined;
       mainCanvasSource?.setCoordinates([
         tileBounds.getNorthWest().toArray(),
         tileBounds.getNorthEast().toArray(),
@@ -488,9 +501,9 @@ export class MapRenderer {
       }
     }
 
-    const mainCanvasSource = this.mapboxMap.getSource("main-canvas-source") as
-      | mapboxgl.CanvasSource
-      | undefined;
+    const mainCanvasSource = this.maplibreMap.getSource(
+      "main-canvas-source"
+    ) as CanvasSource | undefined;
     mainCanvasSource?.play();
     mainCanvasSource?.pause();
 

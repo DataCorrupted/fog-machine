@@ -4,18 +4,27 @@
 /* eslint-disable */
 // @ts-nocheck
 
-import mapboxgl from "mapbox-gl";
+import * as maplibregl from "maplibre-gl";
+import type { Map as MaplibreMap } from "maplibre-gl";
 import MapboxDraw from "@mapbox/mapbox-gl-draw";
 import { Bbox } from "./CommonTypes";
 
+if (MapboxDraw.constants?.classes) {
+  MapboxDraw.constants.classes.CANVAS = "maplibregl-canvas";
+  MapboxDraw.constants.classes.CONTROL_BASE = "maplibregl-ctrl";
+  MapboxDraw.constants.classes.CONTROL_PREFIX = "maplibregl-ctrl-";
+  MapboxDraw.constants.classes.CONTROL_GROUP = "maplibregl-ctrl-group";
+  MapboxDraw.constants.classes.ATTRIBUTION = "maplibregl-ctrl-attrib";
+}
+
 export class MapDraw {
-  private map: mapboxgl.Map;
+  private map: MaplibreMap;
   private mapboxDraw: MapboxDraw;
   private getCurrentFogMap: () => fogMap.FogMap;
   private updateFogMap: (newMap: fogMap.FogMap, areaChanged: Bbox) => void;
 
   constructor(
-    map: mapboxgl.Map,
+    map: MaplibreMap,
     getCurrentFogMap: () => fogMap.FogMap,
     updateFogMap: (newMap: fogMap.FogMap, areaChanged: Bbox) => void
   ) {
@@ -58,7 +67,7 @@ export class MapDraw {
 
           let [startLng, startLat] = coordinates[0];
           let newMap = this.getCurrentFogMap();
-          const bounds = new mapboxgl.LngLatBounds(
+          const bounds = new maplibregl.LngLatBounds(
             coordinates[0],
             coordinates[0]
           );
